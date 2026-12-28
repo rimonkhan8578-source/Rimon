@@ -26,7 +26,13 @@ OTP_GROUP_ID = int(os.getenv("OTP_GROUP_ID", "-1003831659062"))
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8239001454"))
 BOT_USERNAME = os.getenv("BOT_USERNAME", "number7295_bot").lstrip("@")
 ZENEX_API_KEY = os.getenv("ZENEX_API_KEY", "ZNX_BQ1X0WJNU96ULZQN6C4Z6FDD")
-OTP_GROUP_URL = os.getenv("OTP_GROUP_URL", "https://t.me/number7295_bot")
+
+DEFAULT_GROUP_URL = (
+    f"https://t.me/c/{str(abs(OTP_GROUP_ID))[3:]}"
+    if str(OTP_GROUP_ID).startswith("-100")
+    else "https://t.me/number7295_bot"
+)
+OTP_GROUP_URL = os.getenv("OTP_GROUP_URL", DEFAULT_GROUP_URL)
 
 ZENEX_BASE_URL = "https://api.zenexnetwork.com"
 ZENEX_HEADERS = {
@@ -140,6 +146,7 @@ def init_db():
         cur.execute("CREATE TABLE IF NOT EXISTS seen_nids (nid TEXT PRIMARY KEY, created_at INTEGER)")
         cur.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
         cur.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_seen INTEGER)")
+        cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ("otp_group_id", str(OTP_GROUP_ID)))
         cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ("otp_group_url", OTP_GROUP_URL))
         cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", ("custom_ranges", "[]"))
         conn.commit()
@@ -161,6 +168,13 @@ def set_setting(key: str, value: str):
         cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
         conn.commit()
         conn.close()
+
+def get_active_otp_group_id() -> int:
+    raw = get_setting("otp_group_id", str(OTP_GROUP_ID)).strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return OTP_GROUP_ID
 
 def touch_user(user):
     with db_lock:
@@ -338,8 +352,9 @@ def build_country_menu_markup(ranges: List[dict], is_admin: bool = False) -> Inl
         kb.row(btns[i], btns[i + 1]) if i + 1 < len(btns) else kb.row(btns[i])
     kb.row(
         InlineKeyboardButton("🔄 Refresh", callback_data="refresh_countries"),
-        InlineKeyboardButton("📢 OTP Group", url=get_setting("otp_group_url", OTP_GROUP_URL)),
+        InlineKeyboardButton("🪪 Chat ID", callback_data="show_chat_id"),
     )
+    kb.row(InlineKeyboardButton("📢 OTP Group", url=get_setting("otp_group_url", OTP_GROUP_URL)))
     if is_admin:
         kb.row(InlineKeyboardButton("⚙️ Admin Panel", callback_data="admin_panel"))
     return kb
@@ -350,6 +365,7 @@ def build_country_menu_text(ranges: List[dict]) -> str:
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"🕒 <b>Updated:</b> <code>{now_bd_str()}</code>\n"
         "🟢 <b>Service:</b> <code>WHATSAPP ONLY</code>\n"
+        f"📢 <b>OTP Group:</b> <code>{get_active_otp_group_id()}</code>\n"
     )
     if not ranges:
         txt += "\n⚠️ এই মুহূর্তে কোনো অ্যাক্টিভ WhatsApp রেঞ্জ পাওয়া যায়নি।"
@@ -360,7 +376,8 @@ def build_numbers_markup(numbers: List[dict], range_code: str) -> InlineKeyboard
     for item in numbers:
         disp = item.get("copy") or item.get("number") or f"+{item.get('full_number', '')}"
         clean = re.sub(r"[^0-9]", "", disp)
-        kb.add(InlineKeyboardButton(f"📋 {disp}", callback_data=f"copy:{clean}"))
+        # কপি বাটনে কোনো ইমোজি নেই—পরিষ্কার টেক্সট
+        kb.add(InlineKeyboardButton(disp, callback_data=f"copy:{clean}"))
     kb.add(InlineKeyboardButton("» Change Country", callback_data="change_country"))
     kb.add(InlineKeyboardButton("🔄 Refresh", callback_data=f"refnum:{range_code}"))
     kb.add(InlineKeyboardButton("OTP Group ↗", url=get_setting("otp_group_url", OTP_GROUP_URL)))
@@ -376,7 +393,7 @@ def build_group_otp_message(flag: str, iso: str, country: str, number: str, otp_
         f"📩 <b>Message:</b> <i>{full_sms}</i>"
     )
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton("🟢 📋 WHATSAPP", callback_data=f"copy:{re.sub(r'[^0-9]', '', otp_code)}"))
+    kb.add(InlineKeyboardButton("🟢 WHATSAPP", callback_data=f"copy:{re.sub(r'[^0-9]', '', otp_code)}"))
     return text, kb
 
 def build_private_otp_message(flag: str, country: str, number: str, otp_code: str, full_sms: str, is_fake: bool = False) -> str:
@@ -393,16 +410,20 @@ def build_private_otp_message(flag: str, country: str, number: str, otp_code: st
 
 def send_admin_panel(chat_id: int, message_id: Optional[int] = None):
     users_cnt, nums_cnt, otps_cnt = get_stats()
+    active_group_id = get_active_otp_group_id()
     kb = InlineKeyboardMarkup(row_width=1)
     kb.add(InlineKeyboardButton("🧪 চেক (Send Fake Test OTP)", callback_data="admin_fake_otp"))
     kb.add(InlineKeyboardButton("➕ Add Custom WA Range", callback_data="admin_add_range"))
     kb.add(InlineKeyboardButton("🗑️ Clear Custom Ranges", callback_data="admin_clear_ranges"))
+    kb.add(InlineKeyboardButton("📢 Set OTP Group ID", callback_data="admin_set_group_id"))
+    kb.add(InlineKeyboardButton("🔗 Set OTP Group Link", callback_data="admin_set_group_url"))
     kb.add(InlineKeyboardButton("🔙 Back to Menu", callback_data="change_country"))
     text = (
         "<b>⚙️ WHATSAPP BOT ADMIN PANEL</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"👥 Users: {users_cnt} | 📱 Numbers: {nums_cnt} | 📩 OTPs: {otps_cnt}\n"
-        f"📢 Group ID: <code>{OTP_GROUP_ID}</code>"
+        f"📢 Group ID: <code>{active_group_id}</code>\n"
+        f"🔗 Group Link: {get_setting('otp_group_url', OTP_GROUP_URL)}"
     )
     if message_id:
         try:
@@ -429,6 +450,15 @@ def handle_start(msg: Message):
 def handle_admin_cmd(msg: Message):
     if msg.from_user.id == ADMIN_ID:
         send_admin_panel(msg.chat.id)
+
+@bot.callback_query_handler(func=lambda c: c.data == "show_chat_id")
+def cb_show_chat_id(call: CallbackQuery):
+    touch_user(call.from_user)
+    bot.answer_callback_query(call.id)
+    bot.send_message(
+        call.message.chat.id,
+        f"🪪 <b>Chat ID:</b> <code>{call.message.chat.id}</code>\n👤 <b>User ID:</b> <code>{call.from_user.id}</code>",
+    )
 
 @bot.callback_query_handler(func=lambda c: c.data in ("refresh_countries", "change_country"))
 def cb_country_list(call: CallbackQuery):
@@ -467,6 +497,12 @@ def cb_select_range(call: CallbackQuery):
         )
         return
 
+    lines = [
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"<b>COUNTRY:</b> {flag} {country_name}",
+        "<b>STATUS:</b> Waiting for OTP...",
+        "",
+    ]
     for item in numbers:
         full_num = str(item.get("full_number") or item.get("number") or "")
         disp = item.get("copy") or item.get("number") or f"+{full_num}"
@@ -474,13 +510,15 @@ def cb_select_range(call: CallbackQuery):
         c_iso = (item.get("iso") or iso).upper()
         c_flag = COUNTRY_FLAG_BY_NAME.get(c_name.lower(), (flag, c_iso))[0]
         save_user_number(user_id, full_num, disp, range_code, c_name, c_flag, c_iso)
+        lines.append(f"<code>{disp}</code>")
 
-    header = f"━━━━━━━━━━━━━━━━━━━━\n<b>COUNTRY:</b> {flag} {country_name}\n<b>STATUS:</b> Waiting for OTP...\n"
+    header = "\n".join(lines) + "\n"
     bot.edit_message_text(header, call.message.chat.id, call.message.message_id, reply_markup=build_numbers_markup(numbers, range_code))
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("copy:"))
 def cb_copy_hint(call: CallbackQuery):
-    bot.answer_callback_query(call.id, f"{call.data.split(':', 1)[1]} (কপি করো)")
+    val = call.data.split(":", 1)[1]
+    bot.answer_callback_query(call.id, val)
 
 @bot.callback_query_handler(func=lambda c: c.data == "admin_panel")
 def cb_admin_panel(call: CallbackQuery):
@@ -493,11 +531,12 @@ def cb_admin_panel(call: CallbackQuery):
 def cb_admin_fake_otp(call: CallbackQuery):
     if call.from_user.id != ADMIN_ID:
         return
+    target_group_id = get_active_otp_group_id()
     sms = "Your WhatsApp code: 482-915. You can also tap on this link to verify."
     grp_text, grp_kb = build_group_otp_message("🇾🇪", "YE", "Yemen", "+967771234567", "482-915", sms, is_fake=True)
     priv_text = build_private_otp_message("🇾🇪", "Yemen", "+967771234567", "482-915", sms, is_fake=True)
     try:
-        bot.send_message(OTP_GROUP_ID, grp_text, reply_markup=grp_kb)
+        bot.send_message(target_group_id, grp_text, reply_markup=grp_kb)
         bot.send_message(ADMIN_ID, priv_text)
         bot.answer_callback_query(call.id, "✅ ফেক টেস্ট OTP পাঠানো হয়েছে!", show_alert=True)
     except Exception as e:
@@ -536,12 +575,51 @@ def cb_admin_clear_ranges(call: CallbackQuery):
     bot.answer_callback_query(call.id, "কাস্টম রেঞ্জ মুছে ফেলা হয়েছে।", show_alert=True)
     send_admin_panel(call.message.chat.id, call.message.message_id)
 
+@bot.callback_query_handler(func=lambda c: c.data == "admin_set_group_id")
+def cb_admin_set_group_id(call: CallbackQuery):
+    if call.from_user.id != ADMIN_ID:
+        return
+    msg = bot.send_message(call.message.chat.id, "📢 নতুন OTP Group ID পাঠাও (যেমন: <code>-1003831659062</code>):")
+    bot.register_next_step_handler(msg, process_set_group_id)
+    bot.answer_callback_query(call.id)
+
+def process_set_group_id(msg: Message):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    raw = (msg.text or "").strip()
+    try:
+        gid = int(raw)
+    except ValueError:
+        bot.reply_to(msg, "❌ সঠিক Group ID দিন।")
+        return
+    set_setting("otp_group_id", str(gid))
+    bot.reply_to(msg, f"✅ OTP Group ID আপডেট হয়েছে: <code>{gid}</code>")
+
+@bot.callback_query_handler(func=lambda c: c.data == "admin_set_group_url")
+def cb_admin_set_group_url(call: CallbackQuery):
+    if call.from_user.id != ADMIN_ID:
+        return
+    msg = bot.send_message(call.message.chat.id, "🔗 নতুন OTP Group Link পাঠাও (যেমন: <code>https://t.me/c/3831659062</code>):")
+    bot.register_next_step_handler(msg, process_set_group_url)
+    bot.answer_callback_query(call.id)
+
+def process_set_group_url(msg: Message):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    url = (msg.text or "").strip()
+    if not url.startswith("http"):
+        bot.reply_to(msg, "❌ সঠিক লিংক দিন।")
+        return
+    set_setting("otp_group_url", url)
+    bot.reply_to(msg, f"✅ OTP Group Link আপডেট হয়েছে: {url}")
+
 # ==============================================================================
 # OTP POLLER
 # ==============================================================================
 def otp_poller_loop():
     while True:
         try:
+            target_group_id = get_active_otp_group_id()
             for item in fetch_live_otps():
                 nid = str(item.get("nid", "")).strip()
                 if not nid or is_nid_seen(nid):
@@ -559,7 +637,7 @@ def otp_poller_loop():
 
                 try:
                     grp_text, grp_kb = build_group_otp_message(flag, iso, inferred_country, number, otp_code, otp_text)
-                    bot.send_message(OTP_GROUP_ID, grp_text, reply_markup=grp_kb)
+                    bot.send_message(target_group_id, grp_text, reply_markup=grp_kb)
                 except Exception as e:
                     logger.error("Group send error: %s", e)
 
